@@ -4,7 +4,8 @@
 //
 // List the models to audit in [Config.Models]. The package listens for their
 // model.Created, model.Updated and model.Deleted events and writes one row per
-// write, in the same transaction as the write.
+// write while the event is dispatched, so inside db.Transaction the audit
+// commits or rolls back with the write.
 package auditing
 
 import (
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/queue"
 
 	"github.com/orhan17/laravel-auditing-go/migrations"
 )
@@ -35,7 +37,8 @@ type Config struct {
 	// restored, are recorded with [Record].
 	Events []string
 	// Strict leaves out the attributes that a model hides from JSON with
-	// json:"-", such as a password hash. AUDITING_STRICT sets it.
+	// json:"-", such as a password hash. AUDITING_STRICT sets it, and it is
+	// on unless set.
 	Strict bool
 	// Timestamps audits the created_at and updated_at columns.
 	// AUDITING_TIMESTAMPS sets it.
@@ -85,6 +88,9 @@ type Queue struct {
 	// Delay is how long each job waits before it runs.
 	// AUDITING_QUEUE_DELAY sets it in seconds.
 	Delay time.Duration
+	// Middleware wraps each job that writes an audit, such as
+	// tenancy.Job, which writes a tenant's audit to the tenant's database.
+	Middleware []queue.Middleware
 }
 
 // DefaultEvents are the events the PHP package audits by default.
@@ -112,7 +118,7 @@ func (a *Auditor) Register(app *laravel.Registrar) error {
 		Enabled:          env.Bool("AUDITING_ENABLED", true),
 		Console:          env.Bool("AUDITING_CONSOLE", true),
 		Events:           slices.Clone(DefaultEvents),
-		Strict:           env.Bool("AUDITING_STRICT", false),
+		Strict:           env.Bool("AUDITING_STRICT", true),
 		Timestamps:       env.Bool("AUDITING_TIMESTAMPS", false),
 		Threshold:        env.Int("AUDITING_THRESHOLD", 0),
 		Exclude:          env.List("AUDITING_EXCLUDE"),

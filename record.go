@@ -6,6 +6,7 @@ import (
 	"encoding"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"path"
 	"reflect"
 	"slices"
@@ -120,6 +121,7 @@ func (a *Auditor) store(ctx context.Context, m any, event string, o options, old
 	if m, ok := m.(transformer); ok {
 		m.TransformAudit(&record)
 	}
+	record.fit()
 
 	if !a.cfg.Queue.Enabled {
 		return write(ctx, record, o.threshold)
@@ -134,6 +136,49 @@ func (a *Auditor) store(ctx context.Context, m any, event string, o options, old
 	_, err := dispatch.Dispatch(ctx, WriteAudit{Audit: record, Threshold: o.threshold})
 
 	return err
+}
+
+// Lengths of the audits table's columns, in characters.
+const (
+	maxUserAgent = 1023
+	maxTags      = 255
+)
+
+// fit makes the request data fit the audits table. A client sends any
+// User-Agent it likes, and PostgreSQL and MySQL refuse a value longer than
+// its column, which would fail the write that the audit records. So the user
+// agent and the tags are cut to their columns, and an IP address that isn't
+// one, such as a unix socket's, isn't stored.
+func (a *Audit) fit() {
+	if a.UserAgent != nil {
+		a.UserAgent = new(truncate(*a.UserAgent, maxUserAgent))
+	}
+	if a.Tags != nil && utf8.RuneCountInString(*a.Tags) > maxTags {
+		// Keep whole tags where there is a comma to cut at.
+		tags := truncate(*a.Tags, maxTags)
+		if i := strings.LastIndexByte(tags, ','); i > 0 {
+			tags = tags[:i]
+		}
+		a.Tags = &tags
+	}
+	if a.IPAddress != nil {
+		if _, err := netip.ParseAddr(*a.IPAddress); err != nil {
+			a.IPAddress = nil
+		}
+	}
+}
+
+// truncate returns s cut to at most n characters.
+func truncate(s string, n int) string {
+	i := 0
+	for count := range s {
+		if i == n {
+			return s[:count]
+		}
+		i++
+	}
+
+	return s
 }
 
 // morphName returns the morph name of the model that m points to, as
@@ -195,6 +240,20 @@ type WriteAudit struct {
 // Handle stores the audit.
 func (j WriteAudit) Handle(ctx context.Context) error {
 	return write(ctx, j.Audit, j.Threshold)
+}
+
+// Middleware runs the job through [Queue.Middleware], which the worker's
+// application configured.
+func (WriteAudit) Middleware() []queue.Middleware {
+	return []queue.Middleware{func(ctx context.Context, next func(ctx context.Context) error) error {
+		middleware := From(ctx).cfg.Queue.Middleware
+		for i := len(middleware) - 1; i >= 0; i-- {
+			inner, outer := next, middleware[i]
+			next = func(ctx context.Context) error { return outer(ctx, inner) }
+		}
+
+		return next(ctx)
+	}}
 }
 
 // attributes returns the old and new values of the model row v that event

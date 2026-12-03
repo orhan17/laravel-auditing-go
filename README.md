@@ -2,8 +2,8 @@
 
 A port of [owen-it/laravel-auditing](https://github.com/owen-it/laravel-auditing) to [Laravel Go](https://laravel.com/go): record who created, updated or deleted your models, from where, and what changed.
 
-- An `audits` table with the same columns as the PHP package, so both can share one database
-- Automatic audits of `created`, `updated` and `deleted` through Laravel Go's model events, written in the same transaction as the change
+- An `audits` table with the same columns as the PHP package, so both can share one database (see [Sharing the table with PHP](#sharing-the-table-with-php))
+- Automatic audits of `created`, `updated` and `deleted` through Laravel Go's model events, which commit or roll back with the change inside `db.Transaction`
 - The user, URL, IP address and user agent of the request, and `console` outside one
 - Per-model included and excluded attributes, global exclusions, strict mode for hidden attributes, and redactors or encoders for sensitive values
 - Tags, custom events, a per-model threshold that prunes old audits, and skipping updates that change nothing
@@ -48,7 +48,23 @@ model.Delete(r, &post)                                  // deleted: old {id, tit
 
 An update that changes nothing, including a `model.Save` that only refreshes `updated_at`, writes no audit. Query writes such as `model.Query[Post]().Update(...)`, `model.InsertMany` and `model.Upsert` dispatch no model events, so they aren't audited, as in Laravel.
 
-The audit is written while the model event is dispatched, so inside `db.Transaction` it commits or rolls back with the change. After each audit is stored, the package dispatches an `auditing.Audited` event.
+The audit is written while the model event is dispatched, after the change. After each audit is stored, the package dispatches an `auditing.Audited` event.
+
+### Transactions
+
+Inside `db.Transaction`, the audit commits or rolls back with the change. A plain `model.Create`, `model.Update` or `model.Delete` runs no transaction, unless the model has a `Creating`, `Updating` or `Deleting` hook: the change is saved first, and if the audit then fails to store (a lost connection, a full disk), the change stays without an audit and the write returns the error. Where every change must have its audit, write in a transaction:
+
+```go
+err := db.Transaction(ctx, func(ctx context.Context) error {
+	return model.Update(ctx, &post, db.Values{"title": "Hello Go"})
+})
+```
+
+The package cuts the request data to the table's columns, so a client can't fail a write with a long `User-Agent`: the user agent is cut to 1023 characters, the tags to 255, and an IP address that doesn't parse is stored as `NULL`.
+
+### Load the model first
+
+The old values of an update, and the values of a delete, come from the struct you pass, as Laravel Go has them. Eloquent always loads a model before it saves or deletes it, but Laravel Go lets you write with a partial struct, such as `model.Update(ctx, &Post{ID: 1}, values)`. The audit would then record the struct's zero values as the old ones. Load the model with `model.Find` or `model.FromRoute` before you update or delete it.
 
 ### Who and where
 
@@ -110,11 +126,11 @@ err := auditing.Record(ctx, &post, "published",
 audits, err := auditing.Audits(ctx, &post) // newest first
 
 for _, a := range audits {
-	a.Event        // "updated"
-	a.Modified()   // {"title": {"old": "Hello", "new": "Hello Go"}}
-	a.Metadata()   // audit_id, audit_event, audit_url, user_id, ...
-	a.TagList()    // ["team:core"]
-	a.OldValues["title"]
+	fmt.Println(a.Event)               // updated
+	fmt.Println(a.Modified())          // map[title:map[new:Hello Go old:Hello]]
+	fmt.Println(a.Metadata())          // audit_id, audit_event, audit_url, user_id, ...
+	fmt.Println(a.TagList())           // [team:core]
+	fmt.Println(a.OldValues["title"])  // Hello
 }
 ```
 
@@ -130,7 +146,24 @@ if err != nil {
 err = model.Update(ctx, &post, values)
 ```
 
-`Transition` checks that the audit belongs to the model, that its attributes are the model's columns, and that no modifier lost the values (a redactor).
+`Transition` checks that the audit belongs to the model, that its attributes are the model's columns, and that no modifier lost the values (a redactor). It reads times as RFC 3339 text, as this package writes them, and as `2024-01-01 10:00:00`, as the PHP package does, in UTC.
+
+## Sharing the table with PHP
+
+The table has the PHP package's columns, and both packages read each other's values. Each audit also names its model in `auditable_type` and the user's in `user_type`. Laravel Go names a `Post` model `post`, while a PHP application without a morph map stores its class, `App\Models\Post`. Make the names match on one side:
+
+- In Go, give each audited model and the user model a `MorphName` method that returns the PHP class, and resolve the user with it:
+
+  ```go
+  func (*Post) MorphName() string { return `App\Models\Post` }
+  func (*User) MorphName() string { return `App\Models\User` }
+
+  auditing.New(func(cfg *auditing.Config) {
+  	cfg.User = auditing.AuthUser[models.User]()
+  })
+  ```
+
+- Or in PHP, map the Go names to the classes with `Relation::enforceMorphMap(['post' => Post::class, 'user' => User::class])`.
 
 ## Turning auditing off
 
@@ -150,6 +183,14 @@ Writes with `event.Muted(ctx)` dispatch no model events, so they aren't audited 
 ## Queued audits
 
 With `AUDITING_QUEUE=true`, the audit is written by an `auditing.WriteAudit` job on the queue connection and queue you choose. The user and request data are resolved when the change happens, so the job stores them as they were. Inside a transaction, the job is pushed once it commits.
+
+`Config.Queue.Middleware` wraps each of these jobs. With [laravel-tenancy-go](https://github.com/orhan17/laravel-tenancy-go) and a database for each tenant, add `tenancy.Job`, so a tenant's audit is written to the tenant's database, and add `migrations.All` from this package to the tenants' migrations:
+
+```go
+auditing.New(func(cfg *auditing.Config) {
+	cfg.Queue.Middleware = []queue.Middleware{tenancy.Job}
+})
+```
 
 ## Testing
 
@@ -172,7 +213,7 @@ To keep audits out of a test's setup, create its rows with `auditing.Without(cli
 | --- | --- | --- |
 | `AUDITING_ENABLED` | `true` | Audit at all |
 | `AUDITING_CONSOLE` | `true` | Audit writes outside an HTTP request (commands, jobs, tests) |
-| `AUDITING_STRICT` | `false` | Leave out attributes hidden with `json:"-"` |
+| `AUDITING_STRICT` | `true` | Leave out attributes hidden with `json:"-"`, such as password hashes |
 | `AUDITING_TIMESTAMPS` | `false` | Audit `created_at` and `updated_at` |
 | `AUDITING_THRESHOLD` | `0` | Audits kept per model row; `0` keeps all |
 | `AUDITING_EXCLUDE` | | Attributes no model audits, separated by commas |
@@ -191,7 +232,7 @@ To keep audits out of a test's setup, create its rows with `auditing.Without(cli
 - **Restored and retrieved:** Laravel Go has no soft deletes and no `retrieved` event, so these aren't audited automatically. Record a restore with `auditing.Record`. `AllowedEmptyValues` is empty by default instead of `["retrieved"]`.
 - **Console:** writes outside a request are audited by default, since one Go binary serves requests, runs jobs and runs commands; the PHP package's `console` option is off by default. The URL is `console` rather than the command line, and the IP address and user agent are `NULL` rather than `127.0.0.1` and `Symfony`.
 - **Updates:** a `model.Save` that changes only `updated_at` writes no audit, as Eloquent fires no `updated` event for a model that didn't change.
-- **Strict mode:** leaves out `json:"-"` fields, Go's counterpart of `$hidden`. There is no `$visible`.
+- **Strict mode:** on by default, where the PHP package's `strict` is off, because a Go model hides its password hash and tokens with `json:"-"`, Go's counterpart of `$hidden`. There is no `$visible`.
 - **Keys:** audited models and users need integer keys, as `auditable_id` and `user_id` are big integer columns in the PHP migration.
 - **Turning off:** per context (`Without`, `WithoutModel`) or per application (`Disable`) instead of static flags on the model class.
 - **Not ported:** custom audit drivers, a custom `Audit` model, the table, connection and `user.morph_prefix` settings, user guards, extra resolver columns (use `TransformAudit`), the cancelable `Auditing` and `DispatchingAudit` events, pivot audits (`auditAttach`, `auditSync` and the like; use `auditing.Record`), the `user` and `auditable` relations of an audit, attribute casts in `getModified`, and the Artisan commands.

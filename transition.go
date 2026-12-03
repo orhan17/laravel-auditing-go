@@ -98,17 +98,26 @@ func Transition[M any](m *M, audit Audit, old bool) (db.Values, error) {
 	return values, nil
 }
 
+// timeLayouts are the forms of a time in an audit's values: RFC 3339, as
+// this package writes it, and the database forms that the PHP package writes,
+// such as 2024-01-01 10:00:00.
+var timeLayouts = []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999", time.DateOnly}
+
 // timeFor parses value when the field is a time, as JSON stores times as
-// text.
+// text. A PHP time has no zone, so it is read as UTC, Laravel's default
+// app.timezone.
 func timeFor(field reflect.Type, value any) (any, error) {
 	text, ok := value.(string)
 	if !ok || (field != timeType && field != reflect.PointerTo(timeType)) {
 		return value, nil
 	}
-	parsed, err := time.Parse(time.RFC3339Nano, text)
-	if err != nil {
-		return nil, fmt.Errorf("auditing: %w", err)
+	var err error
+	for _, layout := range timeLayouts {
+		var parsed time.Time
+		if parsed, err = time.Parse(layout, text); err == nil {
+			return parsed, nil
+		}
 	}
 
-	return parsed, nil
+	return nil, fmt.Errorf("auditing: %q is not a time", text)
 }

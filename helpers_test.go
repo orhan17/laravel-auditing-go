@@ -1,7 +1,9 @@
 package auditing_test
 
 import (
+	"cmp"
 	"context"
+	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -10,6 +12,8 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
+	"go.laravel.com/db/postgres"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
@@ -179,12 +183,12 @@ func newAppWith(t testing.TB, pkg *auditing.Auditor, with ...laraveltest.Option)
 	t.Helper()
 
 	with = append([]laraveltest.Option{
-		laraveltest.Env(map[string]string{"DATABASE_URL": "sqlite::memory:"}),
+		laraveltest.Env(map[string]string{"DATABASE_URL": testDatabaseURL()}),
 		laraveltest.RefreshDatabase,
 	}, with...)
 
 	return laraveltest.New(t, laravel.Options{
-		Drivers:    []db.Driver{sqlite.Driver},
+		Drivers:    []db.Driver{sqlite.Driver, postgres.Driver, mysql.Driver},
 		Packages:   []laravel.Package{pkg},
 		Migrations: []db.Migration{{Name: "0001_01_01_000000_create_tables", Run: createTables}},
 		Routes: laravel.Routes{
@@ -194,6 +198,18 @@ func newAppWith(t testing.TB, pkg *auditing.Auditor, with ...laraveltest.Option)
 			},
 		},
 	}, with...)
+}
+
+// testDatabaseURL returns the database the tests run on: the server that
+// AUDITING_TEST_DATABASE_URL names, such as PostgreSQL or MySQL, which
+// enforce column lengths and types that SQLite doesn't, or else SQLite.
+func testDatabaseURL() string {
+	return cmp.Or(os.Getenv("AUDITING_TEST_DATABASE_URL"), "sqlite::memory:")
+}
+
+// onSQLite reports whether the tests run on SQLite.
+func onSQLite() bool {
+	return os.Getenv("AUDITING_TEST_DATABASE_URL") == ""
 }
 
 // create stores m with ctx, failing the test on an error.

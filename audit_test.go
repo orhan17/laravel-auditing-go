@@ -202,7 +202,7 @@ func TestTransitionRefusesAnotherModelsAudit(t *testing.T) {
 	client := newApp(t)
 	ctx := client.Context()
 
-	note, other := Note{Text: "a"}, Note{Text: "b"}
+	note, other := Note{Text: "a", RemindAt: time.Now()}, Note{Text: "b", RemindAt: time.Now()}
 	create(t, ctx, &note)
 	create(t, ctx, &other)
 	created := audits(t, ctx, &note)[0]

@@ -20,6 +20,13 @@ cd laravel-auditing-go
 go test ./...
 ```
 
+The tests run on SQLite. PostgreSQL and MySQL enforce column lengths and types that SQLite doesn't, and the CI runs the tests on them too. To run them on a server of your own, name it in `AUDITING_TEST_DATABASE_URL`:
+
+```shell
+AUDITING_TEST_DATABASE_URL='postgres://postgres:secret@localhost:5432/postgres?sslmode=disable' go test ./...
+AUDITING_TEST_DATABASE_URL='mysql://root:secret@localhost:3306/app' go test ./...
+```
+
 ## Before you send a pull request
 
 Run the checks the CI runs:
