@@ -197,6 +197,10 @@ To keep audits out of a test's setup, create its rows with `auditing.Without(cli
 - **Not ported:** custom audit drivers, a custom `Audit` model, the table, connection and `user.morph_prefix` settings, user guards, extra resolver columns (use `TransformAudit`), the cancelable `Auditing` and `DispatchingAudit` events, pivot audits (`auditAttach`, `auditSync` and the like; use `auditing.Record`), the `user` and `auditable` relations of an audit, attribute casts in `getModified`, and the Artisan commands.
 - **Redactors** count characters, not bytes, so they don't cut a multi-byte character in half.
 
+## Contributing
+
+Contributions are welcome, from bug reports to the features of the Laravel package that aren't ported yet. If you use the package and miss something, open an issue or send a pull request. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to run the checks.
+
 ## License
 
 MIT. See [LICENSE.md](LICENSE.md).
